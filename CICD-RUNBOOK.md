@@ -446,6 +446,8 @@ Get the two placeholder values:
 
 ```bash
 TENANT_ID=$(az account show --query tenantId -o tsv)
+
+az identity show --query clientId
 ```
 
 Save as a local YAML file, e.g. `cicd-demo-github-app-sync.yaml` — it's a
