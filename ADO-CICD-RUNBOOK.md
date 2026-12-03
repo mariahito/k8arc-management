@@ -26,6 +26,22 @@ and `kubectl` must both be available and authenticated on that node
 this cluster). Azure DevOps CLI commands also run there using the same
 `az login` session.
 
+> **Getting an SSH session on the control-plane node.** If it has a
+> directly reachable IP/hostname:
+> ```bash
+> ssh <user>@<control-plane-node>
+> ```
+> If it only has a private IP (typical when it's behind a jump host/bastion
+> on an isolated subnet), hop through the bastion in one command:
+> ```bash
+> ssh -J <bastion-user>@<bastion-host> <user>@<control-plane-private-ip>
+> ```
+> or, if your SSH client doesn't support `-J`, do it as two interactive
+> hops instead — connect to the bastion first, then from *that* session SSH
+> onward to the control-plane node's private IP (this requires a copy of
+> your private key, or an SSH-agent-forwarded (`-A`) key, to be usable from
+> the bastion itself).
+
 ## 1. Set values and verify both targets
 
 ```bash
@@ -180,10 +196,12 @@ this automatically). Run this on the control-plane node, as root
 pod when the manifest changes.
 
 > **`$ISSUER_URL` does not survive a new SSH session or a new terminal.**
-> If you reconnected since Step 4, re-export it here using the exact value
-> Step 4 echoed (copy/paste it, don't retype it) before continuing:
+> If you reconnected since Step 4, re-fetch it with the same command Step 4
+> used — it reads back from Azure, so it doesn't matter that the shell
+> variable itself didn't carry over:
 > ```bash
-> export ISSUER_URL='<paste the exact value Step 4 printed>'
+> export ISSUER_URL=$(az connectedk8s show --name "$CLUSTER_NAME" --resource-group "$RESOURCE_GROUP" \
+>   --query oidcIssuerProfile.issuerUrl -o tsv)
 > echo "$ISSUER_URL"   # confirm it's non-empty before proceeding
 > ```
 
