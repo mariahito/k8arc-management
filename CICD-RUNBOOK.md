@@ -103,6 +103,20 @@ workaround.
 
 ## 3. Prepare the private repository and CI
 
+> **Optional — this entire step is a pre-flight sanity check, not a
+> requirement for the GitOps pipeline itself.** Nothing here is read by
+> Steps 4-8; skip it if your repository, tests, and CI workflow are already
+> known-good. It also assumes specifics of **this demo repo** that won't
+> match yours: `python3 -m unittest discover -s tests -v` and
+> `python3 scripts/render.py --check` assume this exact test layout and a
+> `scripts/render.py` script that doesn't exist in most repos — swap in
+> whatever your own repo's test/build/render commands actually are, or
+> drop those two lines entirely. Likewise, `--workflow gitops.yml` assumes
+> your CI workflow file is literally named `gitops.yml`; replace it with
+> your own workflow's filename (find it under `.github/workflows/` in your
+> repo, or run `gh workflow list --repo "$REPOSITORY"` to see what's
+> actually there).
+
 This procedure expects your repository to already contain the application
 source, a GitOps manifest path (e.g. `./gitops/demo`), and a CI workflow
 that publishes generated manifests back to the branch Flux watches.
@@ -323,6 +337,13 @@ settings UI — but all three go into Key Vault anyway, because combining a
 Key-Vault-sourced value with a plain literal value in one SSE-managed
 Secret is not supported (see Step 5b.8's note):
 
+> **`github-app-id`, `github-app-installation-id`, and
+> `github-app-private-key` are just the Key Vault secret names below — not
+> anything tied to your repository or application.** Keep the defaults
+> shown here, or rename them to whatever you prefer; the only requirement
+> is that the same names are used consistently in Step 5b.8, where they're
+> referenced again.
+
 ```
 az ad signed-in-user show --query userPrincipalName -o tsv
 UPN=$(az ad signed-in-user show --query userPrincipalName -o tsv)
@@ -357,6 +378,14 @@ az role assignment create --role "Key Vault Secrets User" --assignee-object-id "
 
 ### 5b.6. Federate a Kubernetes service account to the identity
 
+> **`cicd-demo-github-app-sa` (the ServiceAccount) and
+> `cicd-demo-github-app-fed` (the federated-credential resource name)
+> below are both just names — not anything tied to your repository or
+> application.** Keep the defaults, or rename them to whatever you prefer;
+> the only requirement is that the SAME ServiceAccount name is used again
+> in the `--subject` value right below it and in Step 5b.8's YAML
+> (`spec.serviceAccountName`).
+
 ```bash
 kubectl create sa cicd-demo-github-app-sa -n "$CONFIG_NAMESPACE"
 
@@ -368,6 +397,12 @@ az identity federated-credential create --name cicd-demo-github-app-fed \
 ```
 
 ### 5b.7. Install the required extensions (cert-manager must go first)
+
+> **`azure-cert-management` and `ssarcextension` below are also just the
+> extension *instance* names in this Azure resource group — not anything
+> repo-specific.** Keep the defaults, or rename them; just use the same
+> names again if you ever need to reference, update, or delete these
+> extensions later (see the cleanup commands at the end of Step 5b).
 
 > **If you changed `kube-apiserver`'s `--service-account-issuer` in Step
 > 5b.2 on a cluster that had already been running for a while**, any pod
@@ -413,6 +448,23 @@ TENANT_ID=$(az account show --query tenantId -o tsv)
 Save as a local YAML file, e.g. `cicd-demo-github-app-sync.yaml` — it's a
 two-document manifest, same `---`-separated format as any multi-resource
 `kubectl apply -f`:
+
+> **Unlike every Bash command in this runbook, the YAML below does NOT
+> substitute any of your exported shell variables automatically.**
+> `cicd-demo-github-app-spc` (the `SecretProviderClass` name),
+> `cicd-demo-github-app` (the `SecretSync` name, which becomes the actual
+> Secret's name), and `cicd-demo-github-app-sa` (the ServiceAccount name)
+> are just names — keep them as-is or rename them, your choice, as long as
+> they stay consistent with what you used in Steps 5b.4/5b.6 above and
+> Step 6 below.
+>
+> **The one field here that is NOT just a cosmetic name is
+> `namespace: demo-config` (it appears twice — once per document).** This
+> must be the exact value of your `$CONFIG_NAMESPACE` from Step 1. If you
+> changed `CONFIG_NAMESPACE` away from the `demo-config` default, you
+> **must** hand-edit both `namespace:` lines below to match — getting this
+> wrong deploys the Secret into the wrong namespace, where Step 6's Flux
+> configuration won't be able to find it.
 
 ```yaml
 apiVersion: secrets-store.csi.x-k8s.io/v1
@@ -470,7 +522,8 @@ envsubst < cicd-demo-github-app-sync.yaml | kubectl apply -f -
 This produces a Secret named `cicd-demo-github-app` (same name as the
 `SecretSync`) in `demo-config` with exactly the three keys Step 6's
 `--local-auth-ref` expects — a drop-in replacement for Step 5's
-plain-Secret output, so Step 6 needs no changes.
+plain-Secret output, so Step 6 needs no changes (using your actual names/
+namespace, per the callout above, if you changed any of them).
 
 Verify:
 
@@ -518,6 +571,22 @@ no simple disable flag documented; leaving it enabled is harmless if unused.
 **New configuration only.** Check the list from Step 2 before creating
 anything. Cluster scope grants broad reconciliation permissions for this
 demo. `prune=true` permits deletion of resources removed from Git.
+
+> **`name=demo` and `path=./gitops/demo` below are specific to this demo
+> repository's folder layout — find the equivalent values in YOUR repo
+> before running this command:**
+> - **`path`** is the directory, relative to your repo's root, that
+>   contains the Kubernetes YAML manifests you want Flux to apply (not
+>   your application's source code — the *rendered/deployable* manifests,
+>   typically produced by the CI workflow mentioned in Step 3). Look for a
+>   folder commonly named `gitops/`, `manifests/`, `deploy/`, or `k8s/` at
+>   the root of your repo; if you cloned the repo in Step 3, `find . -maxdepth 2 -name "*.yaml" -o -name "*.yml"`
+>   from the repo root will surface likely candidates. Confirm with
+>   whoever owns the CI workflow if it's not obvious.
+> - **`name=demo`** is just a label Flux uses internally to track this
+>   particular Kustomization inside the cluster — it is not read from your
+>   repo at all. Keep `demo`, or pick any name you prefer (e.g. reusing
+>   `$CONFIG_NAME`); it has no connection to your application's name.
 
 ```bash
 az k8s-configuration flux create \
@@ -582,6 +651,22 @@ kubectl -n "$CONFIG_NAMESPACE" wait "kustomization/$KUSTOMIZATION_NAME" \
   --for=condition=ready --timeout=300s
 kubectl -n "$CONFIG_NAMESPACE" get gitrepository "$CONFIG_NAME" \
   -o 'jsonpath={.spec.provider}{"\n"}{.spec.secretRef.name}{"\n"}{.status.artifact.revision}{"\n"}'
+```
+
+> **`demo-web` below is this demo's specific Deployment name — find your
+> own application's Deployment name instead of guessing.** Once the
+> Kustomization above reports Ready, your manifests have already been
+> applied, so simply list what's actually running:
+> ```bash
+> kubectl -n "$APP_NAMESPACE" get deployments
+> ```
+> Use the name(s) shown there in place of `demo-web` in the two commands
+> below. (If you don't know `$APP_NAMESPACE` either, it's whatever
+> namespace your manifests under the Step 6 `path` actually declare —
+> check their `metadata.namespace`, or the `--namespace`/`-n` your CI
+> process uses when generating them.)
+
+```bash
 kubectl -n "$APP_NAMESPACE" rollout status deployment/demo-web --timeout=300s
 kubectl -n "$APP_NAMESPACE" get deployment demo-web
 az k8s-configuration flux show --subscription "$SUBSCRIPTION_ID" \
@@ -601,6 +686,18 @@ kubectl -n "$APP_NAMESPACE" get pods
 ```
 
 ## 8. Read the actual service response
+
+> **Optional.** Step 7 already gives you the authoritative proof the
+> deployment succeeded — Kustomization `Ready`, rollout `2/2`, Azure
+> `Compliant`. This step is an extra, nice-to-have smoke test of the app's
+> actual HTTP response, and it's written against **this demo app's own
+> endpoints and namespace specifically** (`gitops-demo`, `demo-web`,
+> `/healthz`, and a response shape matching `app/settings.json`) — none of
+> that will exist as-is for your application. If you want the equivalent
+> check against your own app, substitute `$APP_NAMESPACE` for the
+> hardcoded `gitops-demo` namespace below, your own Deployment's Service
+> name for `demo-web`, and whatever health/readiness endpoint (if any)
+> your own application actually exposes.
 
 In a **second terminal with the same Kubernetes context**, run:
 
