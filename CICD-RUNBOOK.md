@@ -407,14 +407,6 @@ az identity federated-credential create --name <federated-credential-name> \
 
 ### 5b.7. Install the required extensions (cert-manager must go first)
 
-> **`<cert-manager-extension-name>` and `<secret-store-extension-name>`
-> below are just the extension *instance* names in this Azure resource
-> group — not anything repo-specific** (the defaults used throughout this
-> runbook are `azure-cert-management` and `ssarcextension`). Each name
-> appears in exactly **two** places: the `create` command below, and the
-> matching `delete` command in the cleanup commands at the end of Step 5b
-> — keep both occurrences of each name identical.
-
 > **If you changed `kube-apiserver`'s `--service-account-issuer` in Step
 > 5b.2 on a cluster that had already been running for a while**, any pod
 > still running on a ServiceAccount token minted *before* that change will
@@ -435,10 +427,10 @@ az identity federated-credential create --name <federated-credential-name> \
 
 ```bash
 az k8s-extension create --resource-group "$RESOURCE_GROUP" --cluster-name "$CLUSTER_NAME" \
-  --cluster-type connectedClusters --name <cert-manager-extension-name> --extension-type microsoft.certmanagement
+  --cluster-type connectedClusters --name azure-cert-management --extension-type microsoft.certmanagement
 az k8s-extension create --cluster-name "$CLUSTER_NAME" --cluster-type connectedClusters \
   --extension-type microsoft.azure.secretstore --resource-group "$RESOURCE_GROUP" \
-  --name <secret-store-extension-name> --scope cluster
+  --name ssarcextension --scope cluster
 ```
 
 ### 5b.8. Sync all three values into one combined Secret
