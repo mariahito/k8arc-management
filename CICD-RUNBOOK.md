@@ -1,5 +1,8 @@
 # Private-repository change-to-deployment via GitOps (Flux) with GitHub App authentication
 
+Covers GitHub. If your private repository lives in **Azure DevOps**
+instead, use `ADO-CICD-RUNBOOK.md` — both are supported options.
+
 This runbook deploys an application to an **already Arc-connected cluster**
 from a **private** GitHub repository, authenticated via a GitHub App (not a
 PAT, SSH deploy key, or manually generated installation token — Flux uses
