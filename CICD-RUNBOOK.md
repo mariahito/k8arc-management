@@ -267,6 +267,39 @@ node). Everything below needs root — prefix with `sudo`, and back up the
 manifest first; kubelet auto-restarts the apiserver pod when the manifest
 changes:
 
+> **Getting an SSH session on the control-plane node.** If it has a
+> directly reachable IP/hostname:
+> ```bash
+> ssh <user>@<control-plane-node>
+> ```
+> If it only has a private IP (typical when it's behind a jump host/bastion
+> on an isolated subnet), hop through the bastion in one command:
+> ```bash
+> ssh -J <bastion-user>@<bastion-host> <user>@<control-plane-private-ip>
+> ```
+> or, if your SSH client doesn't support `-J`, do it as two interactive
+> hops instead — connect to the bastion first, then from *that* session SSH
+> onward to the control-plane node's private IP (this requires a copy of
+> your private key, or an SSH-agent-forwarded (`-A`) key, to be usable from
+> the bastion itself).
+
+> **⚠️ `$ISSUER_URL` from Step 5b.1 does NOT exist in this session.** You
+> just opened a brand-new SSH connection to a different machine — shell
+> variables never cross that boundary, no matter how continuous these steps
+> look on the page. **This has silently broken the cluster twice** when
+> skipped: `sed` substitutes an empty string for an unset variable with no
+> error, writing `--service-account-issuer=` (blank) into the manifest,
+> which crashes `kube-apiserver` into `CrashLoopBackOff` the moment kubelet
+> picks up the change — a hard control-plane outage, not a cosmetic typo.
+> Re-export it here, using the **exact value Step 5b.1 echoed** (copy/paste
+> it — don't retype it):
+> ```bash
+> export ISSUER_URL='<paste the exact value Step 5b.1 printed>'
+> echo "$ISSUER_URL"   # confirm it's non-empty before proceeding
+> ```
+> Do this again any time you reconnect or open a new terminal to this node
+> partway through — it does not persist across sessions.
+
 ```bash
 sudo cp /etc/kubernetes/manifests/kube-apiserver.yaml /root/kube-apiserver.yaml.bak
 sudo sed -i 's#--enable-admission-plugins=NodeRestriction#--enable-admission-plugins=NodeRestriction,OwnerReferencesPermissionEnforcement#' /etc/kubernetes/manifests/kube-apiserver.yaml
