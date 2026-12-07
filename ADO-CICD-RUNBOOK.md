@@ -19,26 +19,62 @@ other.
 >    a web browser` until that identity exists as an ADO org member. If
 >    you're using a VM managed identity for `az login --identity` (to avoid
 >    interactive/device-code sign-in hitting Conditional Access), add that
->    identity as an ADO org member first via the same Service Principal
->    Entitlements API Step 9 uses, run from a session that already has org
->    permissions (see Step 9's note).
+>    identity as an ADO org member **before Step 1**, run from a *separate*
+>    session that already has org Owner/PCA permissions (your own `az
+>    login`, not the VM identity — see Step 9's note for why):
+>    ```bash
+>    # Run this from an org-admin-authenticated session (e.g. your own
+>    # workstation), NOT from the control-plane node:
+>    NODE_PRINCIPAL_ID="<principalId of the VM identity used for az login --identity>"
+>    ADO_PROJECT_ID=$(az devops project show --project "$ADO_PROJECT" --query id -o tsv)
+>    ADO_TOKEN=$(az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 --query accessToken -o tsv)
+>    curl -s -X POST \
+>      "https://vsaex.dev.azure.com/${ADO_ORG_NAME}/_apis/serviceprincipalentitlements?api-version=7.1-preview.1" \
+>      -H "Authorization: Bearer ${ADO_TOKEN}" -H "Content-Type: application/json" \
+>      -d '{
+>        "accessLevel": { "accountLicenseType": "express" },
+>        "projectEntitlements": [
+>          { "group": { "groupType": "projectContributor" },
+>            "projectRef": { "id": "'"${ADO_PROJECT_ID}"'" } }
+>        ],
+>        "servicePrincipal": {
+>          "origin": "aad", "originId": "'"${NODE_PRINCIPAL_ID}"'",
+>          "subjectKind": "servicePrincipal"
+>        }
+>      }'
+>    ```
+>    (Identical shape to Step 9's `curl` — only the `originId` differs: the
+>    *node's* identity here, vs. the *workload* identity in Step 9.)
 > 2. **Step 6's token invalidation is broader than stated.** The warning
 >    correctly calls out Arc agent pods, but *every* pod already running
->    before the `kube-apiserver` issuer edit is affected — including
->    third-party controllers like Rancher's `cattle-cluster-agent` (if the
->    cluster is also Rancher-managed), and critically, **the
->    `azure-wi-webhook-controller-manager` pods deployed in Step 5 itself**,
->    since they predate the issuer change. If you skip refreshing
->    `arc-workload-identity` namespace pods, Step 8's `az k8s-extension
->    create` hangs/fails deep into the Helm install with opaque `context
->    deadline exceeded` / `net/http: request canceled` errors calling the
->    webhook — the real cause (webhook pods `Unauthorized` against the
->    apiserver) only shows up in `kubectl logs -n arc-workload-identity -l
->    app=workload-identity-webhook`, not in the extension's own error
->    message. Fix: after Step 6, also run
->    `kubectl -n arc-workload-identity delete pods --all` (and do the same
->    for any other namespace with pods older than the issuer change, e.g.
->    `cattle-system` on Rancher-managed clusters) before Step 8.
+>    before the `kube-apiserver` issuer edit is affected — "Running"
+>    status does **not** mean the token is still valid; a pod keeps running
+>    fine until the next time it actually calls the API server. Two
+>    concrete failures this caused in testing, both confirmed live:
+>
+>    - **Rancher's `cattle-cluster-agent`** (if the cluster is also
+>      Rancher-managed): `kubectl get pods -A | grep -v Running` showed it
+>      in `Error`/repeated restarts after the Step 6 patch. Fix:
+>      ```bash
+>      kubectl -n cattle-system delete pods --all
+>      ```
+>      Confirmed back to `Running` within ~60s afterward.
+>    - **The `azure-wi-webhook-controller-manager` pods deployed in Step 5
+>      itself** — these predate the issuer change too, but stay `Running`
+>      and *look* healthy. The breakage only surfaces downstream: Step 8's
+>      `az k8s-extension create` hangs/fails deep into the Helm install
+>      with an opaque `context deadline exceeded` / `net/http: request
+>      canceled` calling the webhook. The real cause — webhook pods
+>      `Unauthorized` against the API server — only shows up in
+>      `kubectl logs -n arc-workload-identity -l app=workload-identity-webhook`,
+>      not in the extension's own error message. Fix, **before Step 8**:
+>      ```bash
+>      kubectl -n arc-workload-identity delete pods --all
+>      ```
+>
+>    Treat this as a general rule, not an exhaustive list: after Step 6,
+>    force-refresh every namespace with pods that predate the issuer
+>    change, not just the ones the runbook names.
 > 3. **Step 9 needs a stricter permission than it states, on a *different*
 >    identity than Steps 1-8.** "Organization Settings → Users" access
 >    (org Owner/PCA) is required on the identity whose token calls the
