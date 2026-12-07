@@ -6,6 +6,50 @@ lives in **Azure DevOps (ADO)** rather than GitHub. Pick whichever matches
 your repo — both are supported options, not a progression from one to the
 other.
 
+> **Verified end-to-end (December 7, 2026)** on a vanilla `kubeadm` cluster
+> that was also Rancher-managed and Azure Arc-connected. Steps 1-12
+> completed successfully as written, with three gaps found and fixed live;
+> they are now documented inline below and summarized here:
+>
+> 1. **Step 1's `az login` identity needs ADO org membership just to run
+>    `az devops`/`az repos` commands at all** (separate from, and in
+>    addition to, Step 9's requirement). Azure RBAC (e.g. Contributor on
+>    the resource group) is not sufficient — `az devops project show` and
+>    similar calls fail with `TF401444: Please sign-in at least once ... in
+>    a web browser` until that identity exists as an ADO org member. If
+>    you're using a VM managed identity for `az login --identity` (to avoid
+>    interactive/device-code sign-in hitting Conditional Access), add that
+>    identity as an ADO org member first via the same Service Principal
+>    Entitlements API Step 9 uses, run from a session that already has org
+>    permissions (see Step 9's note).
+> 2. **Step 6's token invalidation is broader than stated.** The warning
+>    correctly calls out Arc agent pods, but *every* pod already running
+>    before the `kube-apiserver` issuer edit is affected — including
+>    third-party controllers like Rancher's `cattle-cluster-agent` (if the
+>    cluster is also Rancher-managed), and critically, **the
+>    `azure-wi-webhook-controller-manager` pods deployed in Step 5 itself**,
+>    since they predate the issuer change. If you skip refreshing
+>    `arc-workload-identity` namespace pods, Step 8's `az k8s-extension
+>    create` hangs/fails deep into the Helm install with opaque `context
+>    deadline exceeded` / `net/http: request canceled` errors calling the
+>    webhook — the real cause (webhook pods `Unauthorized` against the
+>    apiserver) only shows up in `kubectl logs -n arc-workload-identity -l
+>    app=workload-identity-webhook`, not in the extension's own error
+>    message. Fix: after Step 6, also run
+>    `kubectl -n arc-workload-identity delete pods --all` (and do the same
+>    for any other namespace with pods older than the issuer change, e.g.
+>    `cattle-system` on Rancher-managed clusters) before Step 8.
+> 3. **Step 9 needs a stricter permission than it states, on a *different*
+>    identity than Steps 1-8.** "Organization Settings → Users" access
+>    (org Owner/PCA) is required on the identity whose token calls the
+>    entitlements API — Project Contributor/RBAC-Contributor (enough for
+>    everything else) gets `Access Denied: ... needs ... Manage group
+>    membership ... permission bits required: 8`. In practice this means
+>    running Step 9's `curl` from a session authenticated as an actual org
+>    admin (e.g. your own interactively-authenticated session), not
+>    necessarily the same `az login --identity` session used on the
+>    control-plane node for Steps 1-8.
+
 This runbook deploys an application to an **already Arc-connected
 cluster**, from a **private** Azure DevOps repository, authenticated
 **credential-free** via Azure Workload Identity Federation — no PAT, no
@@ -246,6 +290,21 @@ kubectl get nodes
 > # for any affected namespace/deployment:
 > kubectl -n <namespace> delete pods --all
 > ```
+> **A `Running` status here does not mean the token is still valid** — a
+> pod with a stale token keeps running (it isn't killed), it just gets
+> `Unauthorized` the next time it actually calls the API server. This is
+> easy to miss because nothing looks broken until something downstream
+> fails. **Explicitly force-refresh `arc-workload-identity` too** — those
+> `azure-wi-webhook-controller-manager` pods were deployed in Step 5,
+> before this issuer change, and a stale token there causes Step 8's Flux
+> install to hang/fail with a confusing `context deadline exceeded` calling
+> the webhook (the actual `Unauthorized` only shows up in
+> `kubectl logs -n arc-workload-identity -l app=workload-identity-webhook`):
+> ```bash
+> kubectl -n arc-workload-identity delete pods --all
+> ```
+> Do the same for any other pre-existing controller namespace on this
+> cluster (e.g. `cattle-system` if it's also Rancher-managed).
 > Also check `kube-proxy` specifically — restarting `kube-apiserver` can
 > break its routing to the API server's own ClusterIP:
 > ```bash
@@ -322,6 +381,19 @@ Azure DevOps doesn't use Entra application permissions for this — the
 identity must be explicitly added as an organization member, the same as
 any other user, via the Service Principal Entitlements API (there's no
 `az devops` CLI command that accepts a non-email identity for this):
+
+> **This step needs a stricter permission than the rest of the runbook, on
+> a potentially *different* identity than the one used in Steps 1-8.** The
+> `ADO_TOKEN` below must belong to an identity with org Owner/Project
+> Collection Administrator rights — Project Contributor (sufficient for
+> every other `az devops`/`az repos` call in this runbook) is **not**
+> enough and fails with:
+> `Access Denied: ... needs ... Manage group membership ... permission
+> bits required: 8`. If Steps 1-8 ran under a VM managed identity (`az
+> login --identity`) that was only granted project-level ADO access to
+> unblock Step 1, **run this step's `curl` from a different, already
+> org-admin-authenticated session instead** (e.g. your own interactive
+> `az login`) rather than from the control-plane node's identity.
 
 ```bash
 export ADO_PROJECT_ID=$(az devops project show --project "$ADO_PROJECT" --query id -o tsv)
