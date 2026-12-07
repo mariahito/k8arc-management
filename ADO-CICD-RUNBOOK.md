@@ -6,101 +6,14 @@ lives in **Azure DevOps (ADO)** rather than GitHub. Pick whichever matches
 your repo — both are supported options, not a progression from one to the
 other.
 
-> **Verified end-to-end (December 7, 2026)** on a vanilla `kubeadm` cluster
-> that was also Rancher-managed and Azure Arc-connected. Steps 1-12
-> completed successfully as written, with three gaps found and fixed live;
-> they are now documented inline below and summarized here:
->
-> 1. **Step 1's `az login` identity needs ADO org membership just to run
->    `az devops`/`az repos` commands at all** (separate from, and in
->    addition to, Step 9's requirement). Azure RBAC (e.g. Contributor on
->    the resource group) is not sufficient — `az devops project show` and
->    similar calls fail with `TF401444: Please sign-in at least once ... in
->    a web browser` until that identity exists as an ADO org member.
->
->    If you're using a VM managed identity for `az login --identity` (to
->    avoid interactive/device-code sign-in hitting Conditional Access), run
->    this **before Step 1**, from your own workstation (already
->    interactively signed in as a human org Owner/PCA account) — same
->    reasoning as Step 9's note below:
->    ```bash
->    # On your own workstation, NOT the control-plane node:
->    az account show --query user.name -o tsv   # confirm you're the right account
->
->    RESOURCE_GROUP="<resource-group-containing-your-Arc-cluster>"
->    CP_NODE_VM_NAME="<your-control-plane-node's-Azure-VM-name>"
->    ADO_ORG_NAME="<your-Azure-DevOps-organization-name>"
->    ADO_PROJECT="<your-Azure-DevOps-project-name>"
->
->    # Get the VM's system-assigned managed identity principal ID. If you
->    # instead use a user-assigned identity, replace this line with:
->    #   NODE_PRINCIPAL_ID=$(az identity show -g "$RESOURCE_GROUP" --name "<identity-name>" --query principalId -o tsv)
->    NODE_PRINCIPAL_ID=$(az vm identity show -g "$RESOURCE_GROUP" -n "$CP_NODE_VM_NAME" --query principalId -o tsv)
->    echo "$NODE_PRINCIPAL_ID"   # confirm non-empty before continuing
->
->    ADO_PROJECT_ID=$(az devops project show --organization "https://dev.azure.com/${ADO_ORG_NAME}/" --project "$ADO_PROJECT" --query id -o tsv)
->    ADO_TOKEN=$(az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 --query accessToken -o tsv)
->
->    curl -s -X POST \
->      "https://vsaex.dev.azure.com/${ADO_ORG_NAME}/_apis/serviceprincipalentitlements?api-version=7.1-preview.1" \
->      -H "Authorization: Bearer ${ADO_TOKEN}" -H "Content-Type: application/json" \
->      -d '{
->        "accessLevel": { "accountLicenseType": "express" },
->        "projectEntitlements": [
->          { "group": { "groupType": "projectContributor" },
->            "projectRef": { "id": "'"${ADO_PROJECT_ID}"'" } }
->        ],
->        "servicePrincipal": {
->          "origin": "aad", "originId": "'"${NODE_PRINCIPAL_ID}"'",
->          "subjectKind": "servicePrincipal"
->        }
->      }'
->    ```
->    Confirm `"isSuccess":true` in the response, then go back to the
->    control-plane node and continue with Step 1 as written — `az devops
->    project show` will now succeed there.
->    (Identical shape to Step 9's `curl` — only the `originId` differs: the
->    *node's* identity here, vs. the *workload* identity in Step 9.)
-> 2. **Step 6's token invalidation is broader than stated.** The warning
->    correctly calls out Arc agent pods, but *every* pod already running
->    before the `kube-apiserver` issuer edit is affected — "Running"
->    status does **not** mean the token is still valid; a pod keeps running
->    fine until the next time it actually calls the API server. Two
->    concrete failures this caused in testing, both confirmed live:
->
->    - **Rancher's `cattle-cluster-agent`** (if the cluster is also
->      Rancher-managed): `kubectl get pods -A | grep -v Running` showed it
->      in `Error`/repeated restarts after the Step 6 patch. Fix:
->      ```bash
->      kubectl -n cattle-system delete pods --all
->      ```
->      Confirmed back to `Running` within ~60s afterward.
->    - **The `azure-wi-webhook-controller-manager` pods deployed in Step 5
->      itself** — these predate the issuer change too, but stay `Running`
->      and *look* healthy. The breakage only surfaces downstream: Step 8's
->      `az k8s-extension create` hangs/fails deep into the Helm install
->      with an opaque `context deadline exceeded` / `net/http: request
->      canceled` calling the webhook. The real cause — webhook pods
->      `Unauthorized` against the API server — only shows up in
->      `kubectl logs -n arc-workload-identity -l app=workload-identity-webhook`,
->      not in the extension's own error message. Fix, **before Step 8**:
->      ```bash
->      kubectl -n arc-workload-identity delete pods --all
->      ```
->
->    Treat this as a general rule, not an exhaustive list: after Step 6,
->    force-refresh every namespace with pods that predate the issuer
->    change, not just the ones the runbook names.
-> 3. **Step 9 needs a stricter permission than it states, on a *different*
->    identity than Steps 1-8.** "Organization Settings → Users" access
->    (org Owner/PCA) is required on the identity whose token calls the
->    entitlements API — Project Contributor/RBAC-Contributor (enough for
->    everything else) gets `Access Denied: ... needs ... Manage group
->    membership ... permission bits required: 8`. In practice this means
->    running Step 9's `curl` from a session authenticated as an actual org
->    admin (e.g. your own interactively-authenticated session), not
->    necessarily the same `az login --identity` session used on the
->    control-plane node for Steps 1-8.
+> **Verified end-to-end (December 7, 2026)** on a vanilla `kubeadm`
+> cluster that was also Rancher-managed and Azure Arc-connected. Steps
+> 1-12 completed successfully as written. Three gaps were found and fixed
+> live during that test; each fix is documented **in place, at the exact
+> step it affects** — see the callouts at **Step 1** (ADO org membership
+> prerequisite), **Step 6** (token invalidation also breaks Step 5's
+> webhook pods and Rancher's agent), and **Step 9** (stricter permission,
+> different identity).
 
 This runbook deploys an application to an **already Arc-connected
 cluster**, from a **private** Azure DevOps repository, authenticated
@@ -139,6 +52,53 @@ this cluster). Azure DevOps CLI commands also run there using the same
 > the bastion itself).
 
 ## 1. Set values and verify both targets
+
+> **If you're using a VM managed identity for `az login --identity`** (to
+> avoid interactive/device-code sign-in hitting Conditional Access), run
+> this **first**, before the block below — Azure RBAC alone is not enough
+> for the `az devops project show` call further down; it fails with
+> `TF401444: Please sign-in at least once ... in a web browser` until the
+> identity also exists as an ADO org member. Run it from your own
+> workstation, already interactively signed in as a human account that is
+> an ADO org Owner/PCA — not from the control-plane node:
+> ```bash
+> # On your own workstation, NOT the control-plane node:
+> az account show --query user.name -o tsv   # confirm you're the right account
+>
+> RESOURCE_GROUP="<resource-group-containing-your-Arc-cluster>"
+> CP_NODE_VM_NAME="<your-control-plane-node's-Azure-VM-name>"
+> ADO_ORG_NAME="<your-Azure-DevOps-organization-name>"
+> ADO_PROJECT="<your-Azure-DevOps-project-name>"
+>
+> # Get the VM's system-assigned managed identity principal ID. If you
+> # instead use a user-assigned identity, replace this line with:
+> #   NODE_PRINCIPAL_ID=$(az identity show -g "$RESOURCE_GROUP" --name "<identity-name>" --query principalId -o tsv)
+> NODE_PRINCIPAL_ID=$(az vm identity show -g "$RESOURCE_GROUP" -n "$CP_NODE_VM_NAME" --query principalId -o tsv)
+> echo "$NODE_PRINCIPAL_ID"   # confirm non-empty before continuing
+>
+> ADO_PROJECT_ID=$(az devops project show --organization "https://dev.azure.com/${ADO_ORG_NAME}/" --project "$ADO_PROJECT" --query id -o tsv)
+> ADO_TOKEN=$(az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 --query accessToken -o tsv)
+>
+> curl -s -X POST \
+>   "https://vsaex.dev.azure.com/${ADO_ORG_NAME}/_apis/serviceprincipalentitlements?api-version=7.1-preview.1" \
+>   -H "Authorization: Bearer ${ADO_TOKEN}" -H "Content-Type: application/json" \
+>   -d '{
+>     "accessLevel": { "accountLicenseType": "express" },
+>     "projectEntitlements": [
+>       { "group": { "groupType": "projectContributor" },
+>         "projectRef": { "id": "'"${ADO_PROJECT_ID}"'" } }
+>     ],
+>     "servicePrincipal": {
+>       "origin": "aad", "originId": "'"${NODE_PRINCIPAL_ID}"'",
+>       "subjectKind": "servicePrincipal"
+>     }
+>   }'
+> ```
+> Confirm `"isSuccess":true` in the response. Then return to the
+> control-plane node and run the block below as normal — `az devops
+> project show` will now succeed there. (Same API as Step 9's fix; only
+> `originId` differs — the node's identity here vs. the workload identity
+> there.)
 
 ```bash
 az login
