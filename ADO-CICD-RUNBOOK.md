@@ -26,14 +26,25 @@ example, you already followed `CICD-RUNBOOK.md`), that install cannot be
 converted in place; this runbook assumes a cluster where Flux has never
 been installed.
 
-All commands below use Bash, run from the **control-plane node itself**
-over SSH (or through a bastion if your control-plane node only has a
-private IP) — several steps edit a local file on that node and must run
-there, so for consistency every step in this runbook runs there. Azure CLI
-and `kubectl` must both be available and authenticated on that node
-(`az login`, and a working `~/.kube/config` or `KUBECONFIG` pointing at
-this cluster). Azure DevOps CLI commands also run there using the same
-`az login` session.
+All commands below use Bash. **Only Step 6 strictly requires running on
+the control-plane node itself** — it edits a local file
+(`/etc/kubernetes/manifests/kube-apiserver.yaml`) that only exists there.
+Every other step is just `az` CLI and `kubectl` calls, and works from
+**any** machine that has Azure CLI authenticated and a `kubectl` context
+that can reach the cluster's API server — the control-plane node, a
+bastion/jump host with a copied kubeconfig, or your own workstation if it
+has network line-of-sight to the API server. This runbook defaults to
+running everything on the control-plane node anyway, for simplicity and
+because that's usually the one machine guaranteed to have both working —
+not because the other steps are tied to it. (This matters in practice:
+Steps 1 and 9's fixes below specifically call for running certain commands
+from a *different* machine than the node, when the node's own identity
+doesn't have the right permissions.)
+
+Azure CLI and `kubectl` must both be available and authenticated on
+whichever machine you use (`az login`, and a working `~/.kube/config` or
+`KUBECONFIG` pointing at this cluster). Azure DevOps CLI commands also run
+there, using the same `az login` session.
 
 > **Getting an SSH session on the control-plane node.** If it has a
 > directly reachable IP/hostname:
