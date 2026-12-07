@@ -16,18 +16,31 @@ other.
 >    addition to, Step 9's requirement). Azure RBAC (e.g. Contributor on
 >    the resource group) is not sufficient — `az devops project show` and
 >    similar calls fail with `TF401444: Please sign-in at least once ... in
->    a web browser` until that identity exists as an ADO org member. If
->    you're using a VM managed identity for `az login --identity` (to avoid
->    interactive/device-code sign-in hitting Conditional Access), add that
->    identity as an ADO org member **before Step 1**, run from a *separate*
->    session that already has org Owner/PCA permissions (your own `az
->    login`, not the VM identity — see Step 9's note for why):
+>    a web browser` until that identity exists as an ADO org member.
+>
+>    If you're using a VM managed identity for `az login --identity` (to
+>    avoid interactive/device-code sign-in hitting Conditional Access), run
+>    this **before Step 1**, from your own workstation (already
+>    interactively signed in as a human org Owner/PCA account) — same
+>    reasoning as Step 9's note below:
 >    ```bash
->    # Run this from an org-admin-authenticated session (e.g. your own
->    # workstation), NOT from the control-plane node:
->    NODE_PRINCIPAL_ID="<principalId of the VM identity used for az login --identity>"
->    ADO_PROJECT_ID=$(az devops project show --project "$ADO_PROJECT" --query id -o tsv)
+>    # On your own workstation, NOT the control-plane node:
+>    az account show --query user.name -o tsv   # confirm you're the right account
+>
+>    RESOURCE_GROUP="<resource-group-containing-your-Arc-cluster>"
+>    CP_NODE_VM_NAME="<your-control-plane-node's-Azure-VM-name>"
+>    ADO_ORG_NAME="<your-Azure-DevOps-organization-name>"
+>    ADO_PROJECT="<your-Azure-DevOps-project-name>"
+>
+>    # Get the VM's system-assigned managed identity principal ID. If you
+>    # instead use a user-assigned identity, replace this line with:
+>    #   NODE_PRINCIPAL_ID=$(az identity show -g "$RESOURCE_GROUP" --name "<identity-name>" --query principalId -o tsv)
+>    NODE_PRINCIPAL_ID=$(az vm identity show -g "$RESOURCE_GROUP" -n "$CP_NODE_VM_NAME" --query principalId -o tsv)
+>    echo "$NODE_PRINCIPAL_ID"   # confirm non-empty before continuing
+>
+>    ADO_PROJECT_ID=$(az devops project show --organization "https://dev.azure.com/${ADO_ORG_NAME}/" --project "$ADO_PROJECT" --query id -o tsv)
 >    ADO_TOKEN=$(az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 --query accessToken -o tsv)
+>
 >    curl -s -X POST \
 >      "https://vsaex.dev.azure.com/${ADO_ORG_NAME}/_apis/serviceprincipalentitlements?api-version=7.1-preview.1" \
 >      -H "Authorization: Bearer ${ADO_TOKEN}" -H "Content-Type: application/json" \
@@ -43,6 +56,9 @@ other.
 >        }
 >      }'
 >    ```
+>    Confirm `"isSuccess":true` in the response, then go back to the
+>    control-plane node and continue with Step 1 as written — `az devops
+>    project show` will now succeed there.
 >    (Identical shape to Step 9's `curl` — only the `originId` differs: the
 >    *node's* identity here, vs. the *workload* identity in Step 9.)
 > 2. **Step 6's token invalidation is broader than stated.** The warning
@@ -419,17 +435,64 @@ any other user, via the Service Principal Entitlements API (there's no
 `az devops` CLI command that accepts a non-email identity for this):
 
 > **This step needs a stricter permission than the rest of the runbook, on
-> a potentially *different* identity than the one used in Steps 1-8.** The
+> a potentially *different* identity than the one used in Steps 1-8.**
 > `ADO_TOKEN` below must belong to an identity with org Owner/Project
 > Collection Administrator rights — Project Contributor (sufficient for
 > every other `az devops`/`az repos` call in this runbook) is **not**
 > enough and fails with:
 > `Access Denied: ... needs ... Manage group membership ... permission
-> bits required: 8`. If Steps 1-8 ran under a VM managed identity (`az
-> login --identity`) that was only granted project-level ADO access to
-> unblock Step 1, **run this step's `curl` from a different, already
-> org-admin-authenticated session instead** (e.g. your own interactive
-> `az login`) rather than from the control-plane node's identity.
+> bits required: 8`.
+>
+> If Steps 1-8 ran under a VM managed identity (`az login --identity`)
+> that only has project-level ADO access, **run the exact commands below
+> from a separate machine instead** — your own workstation, already
+> interactively signed in as a human account that is an org Owner/PCA.
+> None of this requires the control-plane node or its kubeconfig; it is
+> pure Azure/ADO API calls, so any machine with `az` CLI works:
+>
+> ```bash
+> # On your own workstation (NOT the control-plane node), already signed
+> # in as a human org-admin account (az login, interactive):
+> az account show --query user.name -o tsv   # confirm you're the right account
+>
+> # Re-declare the same values Step 1 set on the control-plane node:
+> RESOURCE_GROUP="<resource-group-containing-your-Arc-cluster>"
+> IDENTITY_NAME="<identity-name>"             # the name you chose in Step 7
+> ADO_ORG_NAME="<your-Azure-DevOps-organization-name>"
+> ADO_PROJECT="<your-Azure-DevOps-project-name>"
+>
+> # Fetch the workload identity's principal ID remotely (just needs Azure
+> # read access to that identity resource, not node access):
+> IDENTITY_PRINCIPAL_ID=$(az identity show -g "$RESOURCE_GROUP" --name "$IDENTITY_NAME" --query principalId -o tsv)
+> echo "$IDENTITY_PRINCIPAL_ID"   # confirm non-empty before continuing
+>
+> ADO_PROJECT_ID=$(az devops project show --organization "https://dev.azure.com/${ADO_ORG_NAME}/" --project "$ADO_PROJECT" --query id -o tsv)
+> ADO_TOKEN=$(az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 --query accessToken -o tsv)
+>
+> curl -s -X POST \
+>   "https://vsaex.dev.azure.com/${ADO_ORG_NAME}/_apis/serviceprincipalentitlements?api-version=7.1-preview.1" \
+>   -H "Authorization: Bearer ${ADO_TOKEN}" -H "Content-Type: application/json" \
+>   -d '{
+>     "accessLevel": { "accountLicenseType": "express" },
+>     "projectEntitlements": [
+>       { "group": { "groupType": "projectContributor" },
+>         "projectRef": { "id": "'"${ADO_PROJECT_ID}"'" } }
+>     ],
+>     "servicePrincipal": {
+>       "origin": "aad", "originId": "'"${IDENTITY_PRINCIPAL_ID}"'",
+>       "subjectKind": "servicePrincipal"
+>     }
+>   }'
+> ```
+>
+> The response's `isSuccess: true` confirms it worked. The status may
+> still show `"pending"` if you poll it back (see verification below) —
+> that's expected and does **not** mean it failed; Step 10's actual Flux
+> sync is the real proof it took effect.
+
+The block below is the runbook's original command, kept for reference —
+**skip it and use the workstation version above instead** if your
+control-plane session doesn't have org-admin ADO rights:
 
 ```bash
 export ADO_PROJECT_ID=$(az devops project show --project "$ADO_PROJECT" --query id -o tsv)
