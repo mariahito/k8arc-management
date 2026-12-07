@@ -394,68 +394,38 @@ identity must be explicitly added as an organization member, the same as
 any other user, via the Service Principal Entitlements API (there's no
 `az devops` CLI command that accepts a non-email identity for this):
 
-> **This step needs a stricter permission than the rest of the runbook, on
-> a potentially *different* identity than the one used in Steps 1-8.**
-> `ADO_TOKEN` below must belong to an identity with org Owner/Project
-> Collection Administrator rights — Project Contributor (sufficient for
-> every other `az devops`/`az repos` call in this runbook) is **not**
-> enough and fails with:
+> **Run this step from a session with org Owner/Project Collection
+> Administrator rights — not necessarily the same session as Steps
+> 1-8.** If Steps 1-8 ran under a VM managed identity (`az login
+> --identity`), that identity typically only has **project-level** ADO
+> access (enough for everything else in this runbook) — but this specific
+> step needs **organization-level** "Manage group membership" rights.
+> Using the Step 1-8 identity here fails with:
 > `Access Denied: ... needs ... Manage group membership ... permission
 > bits required: 8`.
 >
-> If Steps 1-8 ran under a VM managed identity (`az login --identity`)
-> that only has project-level ADO access, **run the exact commands below
-> from a separate machine instead** — your own workstation, already
-> interactively signed in as a human account that is an org Owner/PCA.
-> None of this requires the control-plane node or its kubeconfig; it is
-> pure Azure/ADO API calls, so any machine with `az` CLI works:
->
-> ```bash
-> # On your own workstation (NOT the control-plane node), already signed
-> # in as a human org-admin account (az login, interactive):
-> az account show --query user.name -o tsv   # confirm you're the right account
->
-> # Re-declare the same values Step 1 set on the control-plane node:
-> RESOURCE_GROUP="<resource-group-containing-your-Arc-cluster>"
-> IDENTITY_NAME="<identity-name>"             # the name you chose in Step 7
-> ADO_ORG_NAME="<your-Azure-DevOps-organization-name>"
-> ADO_PROJECT="<your-Azure-DevOps-project-name>"
->
-> # Fetch the workload identity's principal ID remotely (just needs Azure
-> # read access to that identity resource, not node access):
-> IDENTITY_PRINCIPAL_ID=$(az identity show -g "$RESOURCE_GROUP" --name "$IDENTITY_NAME" --query principalId -o tsv)
-> echo "$IDENTITY_PRINCIPAL_ID"   # confirm non-empty before continuing
->
-> ADO_PROJECT_ID=$(az devops project show --organization "https://dev.azure.com/${ADO_ORG_NAME}/" --project "$ADO_PROJECT" --query id -o tsv)
-> ADO_TOKEN=$(az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 --query accessToken -o tsv)
->
-> curl -s -X POST \
->   "https://vsaex.dev.azure.com/${ADO_ORG_NAME}/_apis/serviceprincipalentitlements?api-version=7.1-preview.1" \
->   -H "Authorization: Bearer ${ADO_TOKEN}" -H "Content-Type: application/json" \
->   -d '{
->     "accessLevel": { "accountLicenseType": "express" },
->     "projectEntitlements": [
->       { "group": { "groupType": "projectContributor" },
->         "projectRef": { "id": "'"${ADO_PROJECT_ID}"'" } }
->     ],
->     "servicePrincipal": {
->       "origin": "aad", "originId": "'"${IDENTITY_PRINCIPAL_ID}"'",
->       "subjectKind": "servicePrincipal"
->     }
->   }'
-> ```
->
-> The response's `isSuccess: true` confirms it worked. The status may
-> still show `"pending"` if you poll it back (see verification below) —
-> that's expected and does **not** mean it failed; Step 10's actual Flux
-> sync is the real proof it took effect.
-
-The block below is the runbook's original command, kept for reference —
-**skip it and use the workstation version above instead** if your
-control-plane session doesn't have org-admin ADO rights:
+> **In that case, run the whole command block below from a different
+> machine** — your own workstation, already interactively signed in
+> (`az login`) as a human account that is an org Owner/PCA — instead of
+> from the control-plane node. None of it needs the node or its
+> kubeconfig; it's pure Azure/ADO API calls. If your Steps 1-8 session
+> *already* has org-admin rights, you can run it on the control-plane node
+> as-is instead.
 
 ```bash
-export ADO_PROJECT_ID=$(az devops project show --project "$ADO_PROJECT" --query id -o tsv)
+# If running on the control-plane node with values from Step 1 already
+# exported, skip straight to "az identity show" below. If running from a
+# separate workstation instead, first re-declare these:
+az account show --query user.name -o tsv   # confirm you're the right account
+RESOURCE_GROUP="<resource-group-containing-your-Arc-cluster>"
+IDENTITY_NAME="<identity-name>"             # the name you chose in Step 7
+ADO_ORG_NAME="<your-Azure-DevOps-organization-name>"
+ADO_ORG="https://dev.azure.com/${ADO_ORG_NAME}/"
+ADO_PROJECT="<your-Azure-DevOps-project-name>"
+
+export ADO_PROJECT_ID=$(az devops project show --organization "$ADO_ORG" --project "$ADO_PROJECT" --query id -o tsv)
+export IDENTITY_PRINCIPAL_ID=$(az identity show -g "$RESOURCE_GROUP" --name "$IDENTITY_NAME" --query principalId -o tsv)
+echo "$ADO_PROJECT_ID / $IDENTITY_PRINCIPAL_ID"   # confirm both non-empty
 export ADO_TOKEN=$(az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 --query accessToken -o tsv)
 
 curl -s -X POST \
@@ -484,9 +454,16 @@ echo "$ADO_SP_ENTITLEMENT_ID"
 > `"stakeholder"`). `"groupType": "projectContributor"` grants read/write
 > on the project; use `"projectReader"` instead if your Flux configuration
 > only needs to read the repo (no write-back).
+>
+> If you ran this from a separate workstation, keep `$ADO_TOKEN` and
+> `$ADO_SP_ENTITLEMENT_ID` from this session for the verification command
+> below and for cleanup at the end — they won't exist back on the
+> control-plane node's session.
 
 Verify it landed, and that `projectEntitlements` actually shows your
-project (this can briefly report `"status": "pending"` before settling):
+project (this can briefly report `"status": "pending"` before settling —
+that's expected and does **not** mean it failed; Step 10's actual Flux
+sync is the real proof it took effect):
 
 ```bash
 curl -s "https://vsaex.dev.azure.com/${ADO_ORG_NAME}/_apis/serviceprincipalentitlements/${ADO_SP_ENTITLEMENT_ID}?api-version=7.1-preview.1" \
