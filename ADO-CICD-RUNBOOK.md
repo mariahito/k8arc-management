@@ -53,11 +53,17 @@ this cluster). Azure DevOps CLI commands also run there using the same
 
 ## 1. Set values and verify both targets
 
-> **If you're using a VM managed identity for `az login --identity`** (to
-> avoid interactive/device-code sign-in hitting Conditional Access), run
-> this **first**, before the block below — Azure RBAC alone is not enough
-> for the `az devops project show` call further down; it fails with
-> `TF401444: Please sign-in at least once ... in a web browser` until the
+> **This note is about how Azure CLI authenticates on the control-plane
+> node — separate from, and unrelated to, how you *connect* to that node
+> (bastion, direct SSH, etc. — see the box above).** `az login` run
+> normally opens an interactive browser/device-code prompt. If your
+> organization's Conditional Access policy blocks that prompt (common from
+> a lab/jump-host network), use `az login --identity` instead — this
+> authenticates as the Azure VM's own managed identity rather than a human
+> account, with no browser involved at all. **If you're doing that**, run
+> the block below **first** — Azure RBAC alone is not enough for the
+> `az devops project show` call further down; it fails with `TF401444:
+> Please sign-in at least once ... in a web browser` until that VM
 > identity also exists as an ADO org member. Run it from your own
 > workstation, already interactively signed in as a human account that is
 > an ADO org Owner/PCA — not from the control-plane node:
