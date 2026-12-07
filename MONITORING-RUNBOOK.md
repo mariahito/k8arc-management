@@ -128,6 +128,30 @@ export GRAFANA_NAME="<your-Grafana-workspace-name>"
 az grafana create -g "$RESOURCE_GROUP" -n "$GRAFANA_NAME" -o json
 ```
 
+> **Verify, don't assume.** `az grafana create` has an automatic
+> sub-step that grants the current CLI account the "Grafana Admin" role
+> on the new workspace. That sub-step can fail independently of the
+> Grafana resource itself (observed: a transient
+> `RemoteDisconnected`/"Connection aborted" network error, with the
+> Grafana resource still reporting `provisioningState: Succeeded`).
+> Confirm it actually landed before assuming you can sign in:
+>
+> ```bash
+> az role assignment list --scope "$(az grafana show -g "$RESOURCE_GROUP" -n "$GRAFANA_NAME" --query id -o tsv)"
+> ```
+>
+> If it's empty, grant it explicitly:
+>
+> ```bash
+> az role assignment create --assignee "$(az ad signed-in-user show --query id -o tsv)" \
+>   --role "Grafana Admin" \
+>   --scope "$(az grafana show -g "$RESOURCE_GROUP" -n "$GRAFANA_NAME" --query id -o tsv)"
+> ```
+>
+> Same pattern as the explicit `Monitoring Data Reader` check in 5d below
+> — don't assume a step's own success message covers every sub-step it
+> triggers.
+
 ### 5c. Point the Prometheus extension at the workspace + Grafana resource
 
 ```bash
