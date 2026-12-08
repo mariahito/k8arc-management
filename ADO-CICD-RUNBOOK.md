@@ -347,12 +347,22 @@ kubectl get nodes
 > ```bash
 > curl -sk https://10.96.0.1:443/version
 > ```
-> If this hangs or refuses the connection, force a resync, and don't
-> proceed to anything below until it returns a real HTTP response:
+> If this hangs or refuses the connection, force a resync:
 > ```bash
 > kubectl -n kube-system rollout restart daemonset/kube-proxy
 > kubectl -n kube-system rollout status daemonset/kube-proxy --timeout=90s
 > ```
+> **`rollout status` succeeding only confirms the new `kube-proxy` pods
+> are up — it does not by itself confirm routing is actually fixed.**
+> Re-run the exact same `curl` command from above as the real gate:
+> ```bash
+> curl -sk https://10.96.0.1:443/version
+> ```
+> Don't proceed to anything below until *this* returns a real HTTP/JSON
+> response (not a hang, not "connection refused"). If it's still broken,
+> wait ~30s and re-check rather than repeating the restart immediately —
+> ClusterIP routing can take a short moment to re-converge after the
+> daemonset rollout finishes.
 
 > **Now** confirm cluster-critical pods are still healthy, and recreate
 > any that aren't so they mount a fresh token:
