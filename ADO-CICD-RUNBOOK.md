@@ -335,8 +335,27 @@ kubectl get nodes
 > issuer in its `iss` claim; `kube-apiserver` now rejects it
 > (`the server has asked for the client to provide credentials`). This hit
 > the Arc agent pods and would hit Flux's pods too once installed (Step 8).
-> Confirm cluster-critical pods are still healthy, and recreate any that
-> aren't so they mount a fresh token:
+
+> **Do this FIRST, before touching any pods below — check and fix
+> `kube-proxy`.** Restarting `kube-apiserver` can separately break
+> `kube-proxy`'s routing to the API server's own ClusterIP. If that's
+> broken, every pod-recreation command further down just produces a
+> *different*-looking but equally persistent crash loop (`dial tcp
+> <service-cidr-ip>:443: connect: connection refused`), not a fix — and
+> it looks exactly like "the fix isn't working" when really the fix
+> hasn't been applied yet. Confirm first:
+> ```bash
+> curl -sk https://10.96.0.1:443/version
+> ```
+> If this hangs or refuses the connection, force a resync, and don't
+> proceed to anything below until it returns a real HTTP response:
+> ```bash
+> kubectl -n kube-system rollout restart daemonset/kube-proxy
+> kubectl -n kube-system rollout status daemonset/kube-proxy --timeout=90s
+> ```
+
+> **Now** confirm cluster-critical pods are still healthy, and recreate
+> any that aren't so they mount a fresh token:
 > ```bash
 > kubectl get pods -A | grep -v Running
 > # for any affected namespace/deployment:
@@ -354,21 +373,6 @@ kubectl get nodes
 > `kubectl logs -n arc-workload-identity -l app=workload-identity-webhook`):
 > ```bash
 > kubectl -n arc-workload-identity delete pods --all
-> ```
-> **Check and fix `kube-proxy` BEFORE recreating any other pods below** —
-> restarting `kube-apiserver` can separately break `kube-proxy`'s routing
-> to the API server's own ClusterIP, and recreating pods while that's
-> still broken just produces a *different*-looking but equally persistent
-> crash loop (`dial tcp <service-cidr-ip>:443: connect: connection
-> refused`), not a fix. Confirm first:
-> ```bash
-> curl -sk https://10.96.0.1:443/version
-> ```
-> If this hangs or refuses the connection, force a resync, and don't
-> proceed to the next paragraph until it returns a real HTTP response:
-> ```bash
-> kubectl -n kube-system rollout restart daemonset/kube-proxy
-> kubectl -n kube-system rollout status daemonset/kube-proxy --timeout=90s
 > ```
 > **Do the same pod-recreation for any other pre-existing controller
 > namespace on this cluster that talks to the API server** — not just
