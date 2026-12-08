@@ -272,6 +272,25 @@ this automatically). Run this on the control-plane node, as root
 (`sudo`) — back up the manifest first; kubelet auto-restarts the apiserver
 pod when the manifest changes.
 
+> **Every `kubectl` command in this step also needs the admin
+> kubeconfig — the control-plane node has no kubeconfig set up for your
+> login user, only for root.** `/etc/kubernetes/admin.conf` is root-owned,
+> mode `600`; running plain `kubectl` as a non-root user here fails with
+> `The connection to the server localhost:8080 was refused`, which looks
+> like a cluster problem but isn't — it's `kubectl` falling back to its
+> old insecure-port default because it found no config at all. Set this
+> up once per SSH session, before the first `kubectl` call in this step:
+> ```bash
+> export KUBECONFIG=/etc/kubernetes/admin.conf
+> sudo -E kubectl get nodes   # -E preserves KUBECONFIG through sudo
+> ```
+> Prefix every other `kubectl` command in this step with `sudo -E` the
+> same way (or just `sudo kubectl --kubeconfig /etc/kubernetes/admin.conf
+> ...` per-command, if you'd rather not export anything). This does not
+> apply on the bastion, which already has its own `labadmin`-owned
+> kubeconfig at `~/.kube/config` — plain `kubectl` works there with no
+> `sudo` needed.
+
 > **`$ISSUER_URL` does not survive a new SSH session or a new terminal.**
 > If you reconnected since Step 4, re-fetch it with the same command Step 4
 > used — it reads back from Azure, so it doesn't matter that the shell
