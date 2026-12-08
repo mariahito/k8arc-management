@@ -375,7 +375,23 @@ kubectl get nodes
 > pod with a stale token keeps running (it isn't killed), it just gets
 > `Unauthorized` the next time it actually calls the API server. This is
 > easy to miss because nothing looks broken until something downstream
-> fails. **Explicitly force-refresh `arc-workload-identity` too** — those
+> fails. **Explicitly force-refresh the core Arc agents too, in the
+> `azure-arc` namespace** (`config-agent`, `clusterconnect-agent`,
+> `clusteridentityoperator`, `cluster-metadata-operator`,
+> `extension-events-collector`, `extension-manager`, `kube-aad-proxy`,
+> `resource-sync-agent`, `telemetry-agent`) — these were all deployed in
+> Step 4, before this issuer change, same as `arc-workload-identity`
+> below. Confirmed hitting this directly (Dec 8, 2026): Step 8's
+> `az k8s-extension create ... --extension-type microsoft.flux` failed
+> with `ExtensionOperationFailed ... Unable to the contact the api-server
+> to list the extension configs ... InnerError [Unauthorized]` — that
+> error comes from `config-agent` in `azure-arc` holding a stale token,
+> not from anything wrong with the `az k8s-extension create` command
+> itself:
+> ```bash
+> kubectl -n azure-arc delete pods --all
+> ```
+> **Also explicitly force-refresh `arc-workload-identity`** — those
 > `azure-wi-webhook-controller-manager` pods were deployed in Step 5,
 > before this issuer change, and a stale token there causes Step 8's Flux
 > install to hang/fail with a confusing `context deadline exceeded` calling
