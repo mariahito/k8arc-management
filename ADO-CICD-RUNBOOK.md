@@ -355,16 +355,37 @@ kubectl get nodes
 > ```bash
 > kubectl -n arc-workload-identity delete pods --all
 > ```
-> Do the same for any other pre-existing controller namespace on this
-> cluster (e.g. `cattle-system` if it's also Rancher-managed).
-> Also check `kube-proxy` specifically — restarting `kube-apiserver` can
-> break its routing to the API server's own ClusterIP:
+> **Check and fix `kube-proxy` BEFORE recreating any other pods below** —
+> restarting `kube-apiserver` can separately break `kube-proxy`'s routing
+> to the API server's own ClusterIP, and recreating pods while that's
+> still broken just produces a *different*-looking but equally persistent
+> crash loop (`dial tcp <service-cidr-ip>:443: connect: connection
+> refused`), not a fix. Confirm first:
 > ```bash
 > curl -sk https://10.96.0.1:443/version
 > ```
-> If this hangs or refuses the connection, force a resync:
+> If this hangs or refuses the connection, force a resync, and don't
+> proceed to the next paragraph until it returns a real HTTP response:
 > ```bash
 > kubectl -n kube-system rollout restart daemonset/kube-proxy
+> kubectl -n kube-system rollout status daemonset/kube-proxy --timeout=90s
+> ```
+> **Do the same pod-recreation for any other pre-existing controller
+> namespace on this cluster that talks to the API server** — not just
+> `cattle-system` (the Rancher *agent-import* namespace,
+> `cattle-cluster-agent`/`rancher-webhook`). **A full local Rancher
+> *server* install (not just an imported cluster) also runs
+> `cattle-fleet-system`** (`fleet-controller`, `gitjob`, `helmops` — Fleet,
+> Rancher's built-in GitOps engine) and typically `cattle-system` itself
+> too (the `rancher` pod and `rancher-webhook`). Confirmed hitting the
+> exact same `dial tcp 10.96.0.1:443: connect: connection refused` symptom
+> in `cattle-fleet-system` on a cluster with Rancher server installed
+> locally (Dec 8, 2026) — recreate every namespace Rancher/Fleet actually
+> deployed, checking `kubectl get pods -A` for anything Rancher-labeled
+> rather than assuming `cattle-system` alone covers it:
+> ```bash
+> kubectl -n cattle-system delete pods --all
+> kubectl -n cattle-fleet-system delete pods --all
 > ```
 
 ## 7. Create a managed identity and federate it to Flux's own service account
