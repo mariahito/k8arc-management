@@ -80,6 +80,10 @@ there, using the same `az login` session.
 > an ADO org Owner/PCA — not from the control-plane node:
 > ```bash
 > # On your own workstation, NOT the control-plane node:
+> az login   # interactive browser sign-in is expected and fine HERE — the
+>            # earlier warning about avoiding az login's browser prompt
+>            # applies only to the control-plane node itself (see above),
+>            # not to your own workstation.
 > az account show --query user.name -o tsv   # confirm you're the right account
 >
 > RESOURCE_GROUP="<resource-group-containing-your-Arc-cluster>"
