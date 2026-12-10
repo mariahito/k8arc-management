@@ -198,6 +198,28 @@ az grafana integration monitor add -g "$RESOURCE_GROUP" -n "$GRAFANA_NAME" \
 (`az grafana integration monitor` is `[Preview]`.) Note the flag is
 `--monitor-rg-name`, not `--monitor-resource-group`.
 
+> **This does not mark the new datasource as Grafana's default — set it
+> explicitly, or every prebuilt dashboard's `datasource`/`cluster`
+> variables come up empty.** Confirmed Dec 10, 2026: metrics were
+> flowing into the workspace correctly the whole time (verified directly
+> against the Prometheus query API), but every prebuilt dashboard showed
+> "No data" because its `$datasource` template variable had nothing
+> selected — with no datasource marked `isDefault: true`, Grafana doesn't
+> auto-select one, and the `$cluster` variable (chained off
+> `$datasource`) then has nothing to query either, cascading to every
+> panel. Fix it right after adding the integration:
+> ```bash
+> export DS_UID="$AMW_NAME"   # the datasource UID defaults to the Azure Monitor workspace name
+> az grafana data-source show --data-source "$DS_UID" -n "$GRAFANA_NAME" -o json > /tmp/ds.json
+> jq '.isDefault = true' /tmp/ds.json > /tmp/ds-default.json
+> az grafana data-source update --data-source "$DS_UID" -n "$GRAFANA_NAME" --definition /tmp/ds-default.json
+> ```
+> A partial patch (e.g. `{"isDefault": true}` alone) fails with
+> `400 ... "bad request data"` — the Grafana datasource API requires the
+> **full** existing definition with just that one field changed, which is
+> why this reads the current definition first rather than constructing
+> one from scratch.
+
 ### 5f. Verify the link
 
 ```bash
