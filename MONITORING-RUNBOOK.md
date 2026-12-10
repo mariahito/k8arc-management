@@ -278,11 +278,38 @@ kubectl get pods -n kube-system | grep ama-logs
 Expect `ama-logs` daemonset ready count to match your node count, and
 `ama-logs-rs` deployment `1/1`.
 
-Not covered in this runbook (see the source doc for details): custom
-resource limits/mount paths, `dataCollectionSettings` namespace filtering,
-forward-proxy configuration, and the Windows-node legacy-auth variant.
-Default settings (`interval: 1m`, all namespaces, ContainerLogV2 enabled)
-apply.
+**If this cluster already has the Step 3 Managed Prometheus extension
+installed (the standard case for this runbook), use `dataCollectionSettings`
+to skip the redundant metric tables instead of the default command above:**
+
+```bash
+az k8s-extension create --name azuremonitor-containers --cluster-name "$CLUSTER_NAME" \
+  --resource-group "$RESOURCE_GROUP" --cluster-type connectedClusters \
+  --extension-type Microsoft.AzureMonitor.Containers \
+  --configuration-settings dataCollectionSettings='{"streams":["Microsoft-ContainerLogV2","Microsoft-KubeEvents","Microsoft-KubePodInventory"]}'
+```
+
+Without this, the default `streams` value is the
+`Microsoft-ContainerInsights-Group-Default` alias, which collects every
+table including `Perf`/`InsightsMetrics` — metrics already covered by
+Managed Prometheus. The three streams above keep container logs
+(`ContainerLogV2`, unique — Managed Prometheus has no log data), Kubernetes
+events, and pod inventory; they drop the duplicated metric tables
+(`Perf`, `InsightsMetrics`, `ContainerInventory`, `KubeNodeInventory`,
+`KubeServices`). This matches Microsoft's own "Logs and events" collection
+preset, recommended when Managed Prometheus is already enabled. Source:
+[Enable monitoring for Arc-enabled Kubernetes clusters — Stream
+values](https://learn.microsoft.com/en-us/azure/azure-monitor/containers/kubernetes-monitoring-enable-arc?tabs=cli#stream-values).
+
+Resource limits (`amalogs.resources.*.limits.*`) and custom mount paths are
+separate, situational overrides — not needed here. Defaults already apply
+500m CPU/750Mi memory to the `ama-logs` DaemonSet and 1 CPU/1.5Gi memory to
+the `ama-logs-rs` Deployment; only override them if you observe actual
+`OOMKilled` events or sustained CPU throttling on those specific pods.
+
+Not covered in this runbook (see the source doc for details): namespace
+filtering, forward-proxy configuration, and the Windows-node legacy-auth
+variant.
 
 ## 7. Flux-specific monitoring
 
