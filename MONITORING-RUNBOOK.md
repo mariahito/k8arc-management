@@ -257,6 +257,16 @@ different resource group than the Prometheus workspace from Step 3; use
 `az monitor log-analytics workspace list -o table` to find it rather than
 assuming a naming pattern.
 
+**To use an existing Log Analytics workspace instead**, add:
+
+```bash
+--configuration-settings logAnalyticsWorkspaceResourceID="/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.OperationalInsights/workspaces/<workspace-name>"
+```
+
+(Same pattern as Step 3's `azure-monitor-workspace-resource-id` override
+for Prometheus — this just never had its own equivalent documented here.
+Source: [Enable monitoring for Arc-enabled Kubernetes clusters](https://learn.microsoft.com/en-us/azure/azure-monitor/containers/kubernetes-monitoring-enable-arc?tabs=cli#container-logs).)
+
 Verify deployment:
 
 ```bash
